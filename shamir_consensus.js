@@ -39,7 +39,6 @@ function parseBigIntFromBase(str, base) {
 
 // Lagrange interpolation at x = 0 (mod p)
 function lagrangeInterpolateAtZero(points, p) {
-    // points: array of [x(BigInt), y(BigInt)]
     const k = points.length;
     let secret = 0n;
     for (let i = 0; i < k; i++) {
@@ -63,25 +62,20 @@ function lagrangeInterpolateAtZero(points, p) {
 function gaussSolveMod(A, b, p) {
     const n = A.length;
     const m = A[0].length;
-    // build augmented matrix
     const M = Array.from({ length: n }, (_, i) =>
         A[i].map((v) => mod(v, p)).concat([mod(b[i], p)])
     );
 
     let row = 0;
     for (let col = 0; col < m && row < n; col++) {
-        // find pivot
         let sel = -1;
         for (let i = row; i < n; i++) {
             if (M[i][col] !== 0n) { sel = i; break; }
         }
         if (sel === -1) continue;
-        // swap
         [M[row], M[sel]] = [M[sel], M[row]];
         const inv = modInv(M[row][col], p);
-        // normalize row
         for (let j = col; j <= m; j++) M[row][j] = mod(M[row][j] * inv, p);
-        // eliminate others
         for (let i = 0; i < n; i++) {
             if (i === row) continue;
             if (M[i][col] === 0n) continue;
@@ -93,22 +87,20 @@ function gaussSolveMod(A, b, p) {
         row++;
     }
 
-    // Extract solution (assuming unique solution)
     const x = Array(m).fill(0n);
     for (let i = 0; i < n; i++) {
         let lead = -1;
         for (let j = 0; j < m; j++) {
             if (M[i][j] === 1n) { lead = j; break; }
-            if (M[i][j] !== 0n) break; // this row might be all zeros if underdetermined
+            if (M[i][j] !== 0n) break;
         }
         if (lead !== -1) x[lead] = M[i][m];
     }
     return x;
 }
 
-// Build polynomial coefficients of degree < k from k points using Vandermonde solve
+// Build polynomial coefficients of degree < k from k points
 function polynomialCoefficientsFromKPoints(points, k, p) {
-    // points length should be >= k; we'll take first k
     const pts = points.slice(0, k);
     const A = [];
     const b = [];
@@ -123,10 +115,10 @@ function polynomialCoefficientsFromKPoints(points, k, p) {
         A.push(row);
         b.push(mod(pts[i][1], p));
     }
-    return gaussSolveMod(A, b, p); // returns [a0, a1, ..., a_{k-1}]
+    return gaussSolveMod(A, b, p);
 }
 
-// combinations generator (indexes of array)
+// combinations generator
 function* combinations(arr, k, start = 0, cur = []) {
     if (cur.length === k) {
         yield cur.slice();
@@ -139,29 +131,39 @@ function* combinations(arr, k, start = 0, cur = []) {
     }
 }
 
+// Pretty print polynomial
+function formatPolynomial(coeffs) {
+    return coeffs
+        .map((c, i) => {
+            if (c === "0") return null;
+            if (i === 0) return `${c}`;
+            if (i === 1) return `${c}·x`;
+            return `${c}·x^${i}`;
+        })
+        .filter(Boolean)
+        .join(" + ");
+}
+
 // ---------------- Main reconstructor ----------------
 function reconstructConsensus(jsonInput) {
     const n = jsonInput.keys.n;
     const k = jsonInput.keys.k;
     if (n < k) throw new Error("n < k in input");
 
-    // Parse shares: x = BigInt(keyIndex), y = parsed BigInt value
     const shares = [];
-    for (let i = 1; i <= n; i++) {
-        const obj = jsonInput[String(i)];
-        if (!obj) throw new Error(`Missing share for key ${i}`);
+    for (const key of Object.keys(jsonInput)) {
+        if (key === "keys") continue;
+        const obj = jsonInput[key];
         const base = Number(obj.base);
         const sval = String(obj.value);
         const y = parseBigIntFromBase(sval, base);
-        shares.push([BigInt(i), y]); // x uses the JSON key index
+        shares.push([BigInt(key), y]);
     }
 
-    // Use a large prime modulus (must be > any y). 2^521-1 is a safe Mersenne prime for our sizes.
     const p = (1n << 521n) - 1n;
 
-    // Tally secrets from all k-subsets
-    const freq = new Map(); // secret (string) -> count
-    const exampleSubset = new Map(); // secret -> one subset that produced it
+    const freq = new Map();
+    const exampleSubset = new Map();
 
     for (const subset of combinations(shares, k)) {
         try {
@@ -169,14 +171,11 @@ function reconstructConsensus(jsonInput) {
             const key = s.toString();
             freq.set(key, (freq.get(key) || 0) + 1);
             if (!exampleSubset.has(key)) exampleSubset.set(key, subset);
-        } catch (e) {
-            // skip bad subset (e.g., singular)
-        }
+        } catch { }
     }
 
     if (freq.size === 0) throw new Error("Failed to reconstruct secret from any k-subset");
 
-    // pick most frequent secret
     let bestSecret = null;
     let bestCount = -1;
     for (const [kstr, cnt] of freq.entries()) {
@@ -184,15 +183,12 @@ function reconstructConsensus(jsonInput) {
     }
     const secret = BigInt(bestSecret);
 
-    // Reconstruct polynomial coefficients from one winning subset (size k)
     const winningSubset = exampleSubset.get(bestSecret);
-    const coeffs = polynomialCoefficientsFromKPoints(winningSubset, k, p); // a0..a_{k-1}
+    const coeffs = polynomialCoefficientsFromKPoints(winningSubset, k, p);
 
-    // Verify all shares
     const badShareKeys = [];
     for (let i = 0; i < shares.length; i++) {
         const [x, y] = shares[i];
-        // evaluate P(x)
         let val = 0n;
         let xp = 1n;
         for (const a of coeffs) {
@@ -200,7 +196,7 @@ function reconstructConsensus(jsonInput) {
             xp = mod(xp * mod(x, p), p);
         }
         if (mod(val, p) !== mod(y, p)) {
-            badShareKeys.push(String(Number(x))); // human-readable JSON key
+            badShareKeys.push(String(Number(x)));
         }
     }
 
@@ -222,8 +218,7 @@ if (require.main === module) {
         console.log("Recovered secret (decimal):", out.secretDecimal);
         console.log("Recovered secret (hex):", out.secretHex);
         console.log("Incorrect shares (JSON keys):", out.badShares);
-        // optional: print polynomial coeffs
-        // console.log("Polynomial coeffs a0..a_{k-1} (decimal):", out.coeffs);
+        console.log("Polynomial P(x) =", formatPolynomial(out.coeffs));
     } catch (err) {
         console.error("ERROR:", err.message);
     }
