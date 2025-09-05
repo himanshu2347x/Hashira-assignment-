@@ -7,6 +7,8 @@
   "type": "commonjs",
   "main": "index.js",
   "scripts": {
+    "start": "node shamir_consensus.js input.json",
+    "dev": "nodemon shamir_consensus.js input.json",
     "test": "echo \"Error: no test specified\" && exit 1"
   },
   "devDependencies": {
